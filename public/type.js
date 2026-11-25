@@ -96,14 +96,15 @@ function renderFormatOverview() {
   if (S.view !== 1) return;
   const data = summaryData();
   const passed = books.filter((b) => !pendingBook(b) && b.status === 'done' && b.res?.format.ok).length;
-  const angleBooks = books.filter((b) => !pendingBook(b) && b.status === 'done' && b.res?.format?.issues?.some((x) => x.code === 'model-output-angle-tag'));
+  const fixableBooks = books.filter((b) => !pendingBook(b) && b.status === 'done' && b.res?.format?.issues?.some((x) => x.fixable && x.level === 'error' && !x.translationOnly));
   const allReady = books.length > 0 && books.every((b) => !pendingBook(b) && b.status === 'done');
+  const canFix = allReady && (fixableBooks.length || books.some((b) => b.res && !b.res.format?.ok));
   const batchAction = batchExportBooks
     ? `<button class="btn batch-primary" data-a="batch-export">一次性导出修复后 ZIP（${batchExportBooks.length} 本）</button>`
-    : angleBooks.length && allReady
-      ? `<button class="btn batch-primary" data-a="batch-fix" ${batchFixing ? 'disabled' : ''}>${batchFixing ? '正在批量修复…' : `一键修复全部尖括号（${angleBooks.length} 本有问题）`}</button>`
+    : canFix
+      ? `<button class="btn batch-primary" data-a="batch-fix" ${batchFixing ? 'disabled' : ''}>${batchFixing ? '正在批量修复…' : `一键修复全部格式（${fixableBooks.length || books.length} 本）`}</button>`
       : '';
-  $('formatOverview').innerHTML = `<div class="overview-head"><div><h2>格式校验</h2><p>已导入 ${books.length} / ${MAX_BOOKS} 本 · 格式通过 ${passed} 本 · ${data.totals.pending} 本等待或处理中</p></div><div class="overview-actions">${batchAction}<button class="btn ghost" data-a="step" data-step="3" ${books.length ? '' : 'disabled'}>查看全本统计 →</button></div></div>${batchExportBooks ? '<p class="overview-note">已批量删除正文中的非法尖括号内容。压缩包包含本次导入的全部剧本，点击上方按钮一次性下载。</p>' : books.length ? '<p class="overview-note">上方每本按队列自动校验。选择下方剧本可查看问题和修改；“格式通过”只表示结构通过，字数是否合格请进入逐本审计。</p>' : '<p class="overview-note">拖入剧本或从直出平台导入后自动开始，每次并行处理 2 本。</p>'}`;
+  $('formatOverview').innerHTML = `<div class="overview-head"><div><h2>格式校验</h2><p>已导入 ${books.length} / ${MAX_BOOKS} 本 · 格式通过 ${passed} 本 · ${data.totals.pending} 本等待或处理中</p></div><div class="overview-actions"><button class="btn ghost" data-a="step" data-step="3" ${books.length ? '' : 'disabled'}>查看全本统计 →</button>${batchAction}</div></div>${batchExportBooks ? '<p class="overview-note">已批量修复可自动处理的格式问题。压缩包包含本次导入的全部剧本，点击上方按钮一次性下载。</p>' : books.length ? '<p class="overview-note">上方每本按队列自动校验。红色按钮会一次性修复全部可自动处理的格式错误，不必逐本点击；“格式通过”只表示结构通过，字数是否合格请进入逐本审计。</p>' : '<p class="overview-note">拖入剧本或从直出平台导入后自动开始，每次并行处理 2 本。</p>'}`;
 }
 
 function renderSummary() {
@@ -140,30 +141,29 @@ async function downloadSummary() {
 }
 
 async function batchFixAngleTags() {
-  if (batchFixing || !books.length || books.some((b) => pendingBook(b) || b.status !== 'done')) return;
-  const angleBooks = books.filter((b) => b.res?.format?.issues?.some((x) => x.code === 'model-output-angle-tag'));
-  if (!angleBooks.length) return;
-  if (!window.confirm(`将一次性检查并修复全部 ${books.length} 本剧本中正文里的非法尖括号内容。修复会删除从 <note> 到 </note> 的整个 few-shot 说明块（包括其中的集号和文字），完成后可一次性导出全部剧本 ZIP。是否继续？`)) return;
+  if (batchFixing || !books.length || books.some((b) => pendingBook(b) || b.status !== 'done')) return toast(books.some(pendingBook) ? '还有剧本正在校验，请等全部完成后再批量修复' : '请先导入剧本');
+  if (!window.confirm(`将一次性修复当前 ${books.length} 本里所有可自动处理的格式错误（含尖括号、集号和场次）。模型标签里的文字会一并删除。一本失败不影响其余剧本。是否继续？`)) return;
   batchFixing = true; batchExportBooks = null; renderFormatOverview();
   try {
-    const payload = { books: books.map((b) => ({ id: b.id, name: b.name, paragraphs: b.paras })) };
+    const payload = { books: books.map((b) => ({ id: b.id, name: b.name, paragraphs: (b.paras && b.paras.length ? b.paras : b.res?.paragraphs) || [] })) };
     const r = await postJSON('/api/fix-batch', payload);
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || '批量修复失败');
-    let removed = 0; let fixedBooks = 0;
+    let changed = 0;
     for (const item of d.books || []) {
       const b = books.find((x) => x.id === item.id);
-      if (!b) continue;
-      b.paras = item.paragraphs || b.paras; b.res = item; b.status = 'done'; b.dirty = false; b.error = '';
-      b.revision++; fixedBooks += Number(item.angleRemoved || 0) > 0 ? 1 : 0;
-      removed += Number(item.angleRemoved || 0);
+      if (!b || item.error || !item.paragraphs) continue;
+      b.paras = item.paragraphs; b.res = item; b.status = 'done'; b.dirty = false; b.error = '';
+      b.revision++;
+      if (item.applied > 0) changed++;
       handoff.bookChanged(b);
     }
-    const invalid = (d.books || []).filter((item) => !item.format?.ok);
-    batchExportBooks = invalid.length ? null : (d.books || []).map((item) => ({ id: item.id, name: item.name, paragraphs: item.paragraphs }));
+    const failed = d.failed || [];
+    const invalid = (d.books || []).filter((item) => item.format && item.format.ok === false);
+    batchExportBooks = invalid.length || failed.length ? null : (d.books || []).filter((item) => item.paragraphs).map((item) => ({ id: item.id, name: item.name, paragraphs: item.paragraphs }));
     if (cur) { loadCurrent(); render(); }
     refreshBooks();
-    toast(`已处理 ${d.total || 0} 本，其中 ${fixedBooks} 本已删除非法尖括号内容（共 ${removed} 处），优化结束${invalid.length ? `；仍有 ${invalid.length} 本存在其他格式错误，请逐本处理` : '；请一次性导出修复后的 ZIP'}`);
+    toast(`已处理 ${d.total || books.length} 本，${changed} 本有改动${invalid.length ? `；仍有 ${invalid.length} 本无法自动修完` : ''}${failed.length ? `；${failed.length} 本处理失败` : ''}${batchExportBooks ? '。可一次性导出 ZIP' : ''}`);
   } catch (e) { toast(e.message); }
   finally { batchFixing = false; renderFormatOverview(); }
 }

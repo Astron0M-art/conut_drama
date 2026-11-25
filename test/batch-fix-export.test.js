@@ -49,6 +49,15 @@ test('批量修复最多100本并删除正文尖括号内容，批量导出返�
   assert.ok(files.has('无问题_标准格式.docx'));
 });
 
+test('批量修复一本段落损坏时其余剧本仍然修复', async () => {
+  const response = await post('/api/fix-batch', { books: [{ id: 1, name: '坏数据' }, { id: 2, name: '带问题', paragraphs: broken() }] });
+  assert.equal(response.status, 200);
+  const fixed = await response.json();
+  assert.equal(fixed.failed.length, 1);
+  assert.equal(fixed.books[0].format.ok, true);
+  assert.ok(fixed.books[0].paragraphs.every((x) => !x.includes('<note>')));
+});
+
 test('批量处理拒绝101本', async () => {
   const books = Array.from({ length: 101 }, (_, i) => ({ id: i, name: `剧本${i}`, paragraphs: ref }));
   const response = await post('/api/fix-batch', { books });

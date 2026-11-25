@@ -370,13 +370,25 @@ function readBatchBooks(body) {
   if (body.books.length > MAX_BATCH_BOOKS) {
     throw Object.assign(new Error(`每批最多处理${MAX_BATCH_BOOKS}本剧本`), { status: 400 });
   }
-  return body.books.map((book, index) => {
-    if (!book || typeof book !== 'object' || !Array.isArray(book.paragraphs) || book.paragraphs.some((x) => typeof x !== 'string') || book.paragraphs.length > 200000) {
-      throw Object.assign(new Error(`第${index + 1}本缺少有效 paragraphs（字符串数组）`), { status: 400 });
+  const invalid = [];
+  const books = [];
+  body.books.forEach((book, index) => {
+    const name = String(book && book.name || `剧本${index + 1}`).slice(0, 200);
+    const id = book && book.id != null ? book.id : index + 1;
+    const paragraphs = book && book.paragraphs;
+    if (!book || typeof book !== 'object' || !Array.isArray(paragraphs) || paragraphs.some((x) => typeof x !== 'string') || paragraphs.length > 200000) {
+      invalid.push({ id, name, error: '缺少有效 paragraphs（字符串数组）' });
+      return;
     }
-    const name = String(book.name || `剧本${index + 1}`).slice(0, 200);
-    return { id: book.id == null ? index + 1 : book.id, name, paragraphs: book.paragraphs };
+    books.push({ id, name, paragraphs });
   });
+  if (!books.length) {
+    const error = new Error(invalid[0] ? invalid[0].error : '请先导入需要处理的剧本');
+    error.status = 400;
+    error.invalid = invalid;
+    throw error;
+  }
+  return { books, invalid };
 }
 
 async function readBatchBody(req) {
@@ -387,16 +399,30 @@ async function readBatchBody(req) {
 
 async function handleBatchFix(req, res) {
   try {
-    const books = readBatchBooks(await readBatchBody(req));
-    const result = books.map((book) => {
-      const before = fmt.check(book.paragraphs);
-      const fixed = fmt.autoFixAngleTags(book.paragraphs);
-      const validated = fmt.validateParagraphs(fixed.paras, book.name);
-      return { id: book.id, name: book.name, paragraphs: validated.paragraphs, applied: fixed.applied, angleRemoved: before.issues.filter((x) => x.code === 'model-output-angle-tag').length, format: validated.format, analysis: validated.analysis, marks: validated.marks };
+    const batch = readBatchBooks(await readBatchBody(req));
+    const result = batch.books.map((book) => {
+      try {
+        const before = fmt.check(book.paragraphs);
+        const fixed = fmt.autoFix(book.paragraphs);
+        const validated = fmt.validateParagraphs(fixed.paras, book.name);
+        return {
+          id: book.id, name: book.name, paragraphs: validated.paragraphs, applied: fixed.applied,
+          angleRemoved: before.issues.filter((x) => x.code === 'model-output-angle-tag').length,
+          format: validated.format, analysis: validated.analysis, marks: validated.marks,
+        };
+      } catch (error) {
+        return { id: book.id, name: book.name, error: error.message || '修复失败', applied: 0, format: { ok: false, errors: 1, issues: [] } };
+      }
     });
-    return send(res, 200, { books: result, total: result.length, changed: result.filter((x) => x.applied > 0).length, applied: result.reduce((n, x) => n + x.applied, 0) }, undefined, { 'Cache-Control': 'no-store' });
+    const failed = result.filter((x) => x.error).concat(batch.invalid.map((x) => ({ ...x, applied: 0, format: { ok: false, errors: 1, issues: [] } })));
+    return send(res, 200, {
+      books: result, failed, total: batch.books.length + batch.invalid.length,
+      changed: result.filter((x) => x.applied > 0).length,
+      applied: result.reduce((n, x) => n + (x.applied || 0), 0),
+      stillInvalid: result.filter((x) => x.format && x.format.ok === false).length + batch.invalid.length,
+    }, undefined, { 'Cache-Control': 'no-store' });
   } catch (e) {
-    return send(res, e.status || 400, { error: e.message || '批量修复失败' });
+    return send(res, e.status || 400, { error: e.message || '批量修复失败', invalid: e.invalid });
   }
 }
 
@@ -411,7 +437,7 @@ function safeZipName(name, used) {
 
 async function handleBatchExport(req, res) {
   try {
-    const books = readBatchBooks(await readBatchBody(req));
+    const books = readBatchBooks(await readBatchBody(req)).books;
     const invalid = [];
     const files = new Map(); const used = new Set();
     for (const book of books) {
