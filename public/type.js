@@ -182,6 +182,9 @@ async function downloadBatchFixed() {
   } catch (e) { toast(e.message); }
 }
 
+function exportName(name) {
+  return String(name || '剧本').replace(/^\d+\s*[-_—.．]\s*/, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || '剧本';
+}
 function saveBlob(blob, filename) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -286,7 +289,7 @@ async function download() {
   try {
     const name = b.name; const paragraphs = b.paras.slice();
     const r = await postJSON('/api/export', { name, paragraphs });
-    saveBlob(await r.blob(), `${name}_标准格式.docx`);
+    saveBlob(await r.blob(), `${exportName(name)}.docx`);
   } catch (e) { toast(e.message); }
 }
 

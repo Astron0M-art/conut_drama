@@ -331,7 +331,7 @@ async function handleFormat(req, res, kind) {
     // export：只有通过校验的稿件才能导出标准 docx
     const report = fmt.check(body.paragraphs);
     if (!report.ok) return send(res, 422, { error: '格式校验未通过，不能导出', errors: report.errors });
-    const file = encodeURIComponent(`${name || '剧本'}_标准格式.docx`);
+    const file = encodeURIComponent(`${exportScriptName(name)}.docx`);
     return send(res, 200, fmt.exportDocx(body.paragraphs), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', { 'Content-Disposition': `attachment; filename*=UTF-8''${file}` });
   } catch (e) {
     const status = e.status || 400;
@@ -426,11 +426,14 @@ async function handleBatchFix(req, res) {
   }
 }
 
+function exportScriptName(name) {
+  return String(name || '剧本').replace(/^\d+\s*[-_—.．]\s*/, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || '剧本';
+}
 function safeZipName(name, used) {
-  const base = String(name || '剧本').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || '剧本';
-  let candidate = `${base}_标准格式.docx`;
+  const base = exportScriptName(name);
+  let candidate = `${base}.docx`;
   let n = 2;
-  while (used.has(candidate)) candidate = `${base}_${n++}_标准格式.docx`;
+  while (used.has(candidate)) candidate = `${base}_${n++}.docx`;
   used.add(candidate);
   return candidate;
 }

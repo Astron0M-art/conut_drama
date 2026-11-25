@@ -45,8 +45,8 @@ test('批量修复最多100本并删除正文尖括号内容，批量导出返�
   assert.match(exported.headers.get('content-type'), /application\/zip/);
   const files = zip.readAll(Buffer.from(await exported.arrayBuffer()));
   assert.equal(files.size, 2);
-  assert.ok(files.has('带问题_标准格式.docx'));
-  assert.ok(files.has('无问题_标准格式.docx'));
+  assert.ok(files.has('带问题.docx'));
+  assert.ok(files.has('无问题.docx'));
 });
 
 test('批量修复一本段落损坏时其余剧本仍然修复', async () => {
