@@ -36,6 +36,14 @@ npm start            # 等同 node server.js
 
 `public/workbench-import.js` 校验打开窗口、精确来源、会话随机值、清单和文件大小；默认只接受本机 `127.0.0.1` / `localhost` 的 6985、6986 端口，以及 `http://82.157.198.44:8888`。更换直出平台域名时同步调整该白名单。
 
+## 通过下载 URL 审核单本剧本
+
+[调用示例、字段和状态码](docs/script-audit-api.md)可以直接提供给接入方。
+
+服务进程需设置 `SCRIPT_AUDIT_API_KEY`（至少 32 字符的独立随机密钥）和 `SCRIPT_AUDIT_DOWNLOAD_ORIGINS`（允许的来源，逗号分隔，含协议及非默认端口，如 `https://files.example.com`）。线上走 HTTPS，反向代理需覆盖 `X-Forwarded-Proto`，Node 只监听本机并设置 `TRUST_PROXY=1`。下载只连接许可来源的公网 IPv4 地址，不跟随重定向。仅本机直连调试可另行配置 `http://localhost:<端口>` 或 `http://127.0.0.1:<端口>`。
+
+接口一次同步审核一本，最多同时处理两本。单个文件最大 30MB，下载限时 15 秒；剧本和签名链接不落盘，调用 API Key 不传给文件服务器。
+
 ## 怎么分集、怎么数字
 
 - **正文范围**：先定位 `剧本正文` / `正文内容` / `正文` 标题，只统计该标题之后的内容。

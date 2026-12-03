@@ -2,6 +2,7 @@
 'use strict';
 
 const http = require('http');
+const { createHash, timingSafeEqual } = require('node:crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -9,8 +10,9 @@ const { Pool } = require('./lib/pool');
 const { createAuth, Throttle } = require('./lib/auth');
 const fmt = require('./lib/format');
 const { createTranslationManager } = require('./lib/translate');
-const { summarizeBooks } = require('./public/audit-summary');
+const { normalizeOptions, summarizeBooks } = require('./public/audit-summary');
 const { exportAuditXlsx } = require('./lib/audit-export');
+const { parseAuditOrigins, downloadAuditDocx } = require('./lib/audit-download');
 const { writeAll: writeZip } = require('./lib/format/zip');
 
 const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 3000; // PORT=0：随机空闲端口（测试用）
@@ -21,6 +23,18 @@ const MAX_BATCH_BODY = 128 * 1024 * 1024; // 100 本段落数组的批量修复/
 const MAX_QUEUE = 64; // 排队中的解析任务上限，超出返回 503
 const MAX_PER_IP = 24; // 单 IP 同时在途请求
 const TRUST_PROXY = process.env.TRUST_PROXY === '1'; // 在 nginx 后面时设为 1，按 X-Forwarded-For 区分访客
+const LOOPBACK_BIND = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
+const LOCAL_AUDIT = LOOPBACK_BIND && !TRUST_PROXY;
+const auditKey = process.env.SCRIPT_AUDIT_API_KEY || '';
+const hashAuditKey = (key) => createHash('sha256').update(key).digest();
+const auditKeyHash = auditKey.length >= 32 ? hashAuditKey(auditKey) : null;
+let auditOrigins = new Set();
+try {
+  auditOrigins = parseAuditOrigins(process.env.SCRIPT_AUDIT_DOWNLOAD_ORIGINS, { allowLoopback: LOCAL_AUDIT });
+} catch {
+  console.error('剧本 URL 审核未启用：SCRIPT_AUDIT_DOWNLOAD_ORIGINS 配置无效');
+}
+let urlAuditsRunning = 0;
 const COOKIE = 'cd_session';
 const DAY = 24 * 3600;
 
@@ -343,6 +357,75 @@ async function handleFormat(req, res, kind) {
   }
 }
 
+function reviewDownloadedScript(result, options) {
+  if (!result.format.ok) {
+    const issues = result.format.issues.filter((issue) => issue.level === 'error' && !issue.translationOnly);
+    const reasons = issues.slice(0, 50).map((issue) =>
+      `${Number.isInteger(issue.para) ? `第${issue.para + 1}段：` : ''}${issue.message}`);
+    if (issues.length > reasons.length) reasons.push(`另有${issues.length - reasons.length}处格式问题`);
+    return { passed: false, reason: reasons.join('；') || '格式校验未通过' };
+  }
+  const summary = summarizeBooks([{ status: 'done', res: result }], options);
+  const [book] = summary.books;
+  if (book.passed === true) return { passed: true, reason: '' };
+  const { min, max } = summary.options;
+  const reasons = book.badEpisodes.map(({ no, n, label }) =>
+    `第${no}集${label}（实际 ${n} ${book.unit}，合格区间 ${min}–${max}）`);
+  return { passed: false, reason: reasons.concat(book.issues.map((issue) => issue.text)).join('；') || book.label };
+}
+
+async function handleUrlAudit(req, res) {
+  const reply = (status, body, headers = {}) => send(res, status, body, undefined, { 'Cache-Control': 'no-store', ...headers });
+  const reject = (status, reason, headers) => reply(status, { passed: false, reason }, headers);
+  if (req.method !== 'POST') return reject(405, '请使用 POST 调用', { Allow: 'POST' });
+  if (!auditKeyHash || !auditOrigins.size) return reject(503, '剧本 URL 审核未启用');
+  if (!LOCAL_AUDIT && !(LOOPBACK_BIND && isHttps(req))) return reject(403, '请通过 HTTPS 调用');
+  const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization || '')?.[1];
+  if (!token || !timingSafeEqual(hashAuditKey(token), auditKeyHash)) {
+    return reject(401, '审核 API Key 无效或缺失', { 'WWW-Authenticate': 'Bearer' });
+  }
+  if (urlAuditsRunning >= 2) return reject(503, '审核服务繁忙，请稍后重试', { 'Retry-After': '3' });
+  urlAuditsRunning++;
+  try {
+    let body;
+    try {
+      body = JSON.parse((await readBody(req, 8192, '请求体超过 8KB')).toString());
+    } catch (error) {
+      if (error.status === 413) {
+        res.once('finish', () => req.destroy());
+        return reject(413, '请求体超过 8KB', { Connection: 'close' });
+      }
+      return reject(400, '请求体必须是 JSON');
+    }
+    if (!body || typeof body.url !== 'string' || Object.keys(body).some((key) => !['url', 'wordCount'].includes(key))) {
+      return reject(400, '请求体需要 url，可选 wordCount 字数区间');
+    }
+    let options;
+    if (body.wordCount !== undefined) {
+      const range = body.wordCount;
+      if (!range || typeof range.min !== 'number' || typeof range.max !== 'number' || Object.keys(range).length !== 2) {
+        return reject(400, 'wordCount 需要整数下限 min 和整数上限 max');
+      }
+      try { options = normalizeOptions(range); } catch (error) { return reject(400, error.message); }
+    }
+    const docx = await downloadAuditDocx(body.url, { origins: auditOrigins, maxBytes: MAX_FILE });
+    if (pool.pending >= pool.size) return reject(503, '审核服务繁忙，请稍后重试', { 'Retry-After': '3' });
+    let result;
+    try {
+      result = await pool.run(docx, '剧本.docx');
+    } catch (error) {
+      if (error.status) return reject(500, '剧本解析未完成，请稍后重试');
+      return reject(422, '无法读取 DOCX 剧本');
+    }
+    return reply(200, reviewDownloadedScript(result, options));
+  } catch (error) {
+    if ([400, 403, 413, 422, 502, 504].includes(error.status)) return reject(error.status, error.message);
+    return reject(500, '剧本审核未完成，请稍后重试');
+  } finally {
+    urlAuditsRunning--;
+  }
+}
+
 async function handleAuditExport(req, res) {
   try {
     const raw = await readBody(req, 8 * 1024 * 1024, '统计数据超过8MB，请减少集数后重试');
@@ -461,6 +544,7 @@ function handle(req, res) {
   const url = req.url.split('?')[0];
   const get = req.method === 'GET';
 
+  if (url === '/api/v1/audit') return handleUrlAudit(req, res);
   if (req.method === 'POST' && url === '/api/login') return handleLogin(req, res);
   if (req.method === 'POST' && url === '/api/logout') return handleLogout(req, res);
 
