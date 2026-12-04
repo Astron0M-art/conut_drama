@@ -7,6 +7,7 @@ const {
   COZE_SPACE_ID,
   cozePrompt,
   localModel,
+  translateEpisodeWithModel,
   getModelSpec,
   MODEL_OPTIONS,
   LEVELS,
@@ -59,6 +60,34 @@ function restoreEnv(snapshot) {
     else process.env[key] = value;
   }
 }
+
+test('缅甸语和老挝语使用本地提示词并复用所选模型', async () => {
+  const saved = { STORYPLAY_TENCENCLOUD_API_KEY: process.env.STORYPLAY_TENCENCLOUD_API_KEY };
+  process.env.STORYPLAY_TENCENCLOUD_API_KEY = 'test-model-key';
+  const requests = [];
+  global.fetch = async (url, options) => {
+    requests.push({ url, messages: JSON.parse(options.body).messages });
+    return new Response(JSON.stringify({ choices: [{ message: { content: '双语译文' } }] }));
+  };
+  const source = '第1集\n甲：你好。';
+  try {
+    for (const [language, value] of [['缅甸语', 'burmese'], ['老挝语', 'lao']]) {
+      const job = normalizePayload({
+        paragraphs: source.split('\n'), episodes: [{ episode: 1, text: source }],
+        targetLanguage: value, modelKey: 'ds-v4.1-flash',
+      });
+      assert.equal(job.targetLanguage, language);
+      assert.equal(await translateEpisodeWithModel(job.episodes[0], job), '双语译文');
+      assert.match(requests.at(-1).url, /\/chat\/completions$/);
+      assert.ok(requests.at(-1).messages[0].content.includes(language));
+      assert.deepEqual(requests.at(-1).messages[1], { role: 'user', content: source });
+    }
+    assert.equal(requests.length, 2);
+  } finally {
+    global.fetch = originalFetch;
+    restoreEnv(saved);
+  }
+});
 
 test('Coze 工作流只组合提示词，并使用默认 workflow/space 常量', async () => {
   let request;

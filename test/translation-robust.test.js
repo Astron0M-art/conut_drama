@@ -94,6 +94,9 @@ test('开始前预检：缺 Coze 或缺所选模型密钥时立即 503，不创�
 }, async () => {
   const manager = createTranslationManager({ mock: false });
   assert.throws(() => manager.preflight(script(1)), (e) => e.status === 503 && e.code === 'translation_bridge_not_configured' && /Coze/.test(e.message));
+  for (const targetLanguage of ['缅甸语', '老挝语']) {
+    assert.doesNotThrow(() => manager.preflight({ ...script(1), targetLanguage }));
+  }
   process.env.COZE_PAT = 'c';
   process.env.STORYPLAY_TENCENCLOUD_API_KEY = '';
   assert.throws(() => manager.preflight(script(1)), (e) => e.status === 503 && /ds-v4\.1-flash/.test(e.message));

@@ -314,7 +314,9 @@
     }
     const info = state.models;
     if (!info) return '';
-    if (!info.mock && !info.coze) return '服务器未配置 Coze 工作流凭据，暂时无法翻译';
+    if (!info.mock && !info.coze && !info.localPromptLanguages?.includes($('targetLanguage').value)) {
+      return '服务器未配置 Coze 工作流凭据，暂时无法翻译该语言';
+    }
     const item = info.models.find((m) => m.key === $('model').value);
     if (item && !item.configured) return `服务器未配置「${item.label}」的密钥，请换一个模型`;
     return '';
@@ -956,7 +958,7 @@
       }
       const banner = $('configBanner');
       if (info.mock) { banner.className = 'config-banner info'; banner.textContent = '当前是演示模式：返回的是模拟译文，不会调用真实模型，也不产生费用。'; banner.hidden = false; }
-      else if (!info.coze) { banner.className = 'config-banner'; banner.textContent = '服务器未配置 Coze 工作流凭据（COZE_PAT），暂时无法翻译。请联系管理员配置后刷新页面。'; banner.hidden = false; }
+      else if (!info.coze) { banner.className = 'config-banner'; banner.textContent = '服务器未配置 Coze 工作流凭据（COZE_PAT），仅支持使用本地提示词的目标语言。'; banner.hidden = false; }
       else if (!info.models.some((m) => m.configured)) { banner.className = 'config-banner'; banner.textContent = '服务器没有配置任何模型密钥，暂时无法翻译。'; banner.hidden = false; }
       else banner.hidden = true;
       updateModelHint(); renderEpisodes();
@@ -1021,6 +1023,7 @@
       if (row) sourceScrollTo(row.dataset.episodeKey);
     });
     $('startTranslate').addEventListener('click', startTranslation);
+    $('targetLanguage').addEventListener('change', renderEpisodes);
     $('stripCastNotes').addEventListener('click', stripCastNotes);
     $('exportTranslate').addEventListener('click', exportTranslation);
     $('stopTranslate').addEventListener('click', stopTranslation);
